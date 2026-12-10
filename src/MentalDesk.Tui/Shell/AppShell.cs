@@ -39,6 +39,7 @@ public sealed class AppShell : IDisposable
     private readonly List<Func<IEnumerable<UnsavedItem>>> _unsaved = [];
 
     private readonly ArrowFallback _arrowFallback;
+    private readonly SuspendTarget _suspendTarget;
     private readonly IDisposable _titleTakeOver;
     private bool _nested;
     private bool _deleting;
@@ -85,6 +86,9 @@ public sealed class AppShell : IDisposable
         BindPaneKeys();
         _arrowFallback = new ArrowFallback(MoveFocusOutsidePanes);
         BindArrows();
+        Suspension = ShellSuspend.For(app);
+        _suspendTarget = new SuspendTarget(Suspend);
+        BindSuspend();
         StatusBar.Hints.Show([("Press F1 for help", () => Commands.Execute(ShellCommands.ShowKeys))]);
 
         Focus.RegionChanged += (_, region) => StatusBar.SetFocusWord(region.Name);
@@ -98,6 +102,7 @@ public sealed class AppShell : IDisposable
         FindBar.Closed += OnFindClosed;
         Application.DefaultKeyBindingsChanged += BindPaneKeys;
         Application.DefaultKeyBindingsChanged += BindArrows;
+        Application.DefaultKeyBindingsChanged += BindSuspend;
     }
 
     public IApplication App { get; }
@@ -135,6 +140,8 @@ public sealed class AppShell : IDisposable
     internal LinkOpener Links { get; set; }
 
     internal bool IsWindows { get; init; } = OperatingSystem.IsWindows();
+
+    internal ShellSuspend Suspension { get; set; }
 
     public AppMenu UseMenu(params MenuSpec[] layout) => Menu = new AppMenu(Commands, Keys, layout);
 
@@ -317,7 +324,9 @@ public sealed class AppShell : IDisposable
             FindBar.Dispose();
         Application.DefaultKeyBindingsChanged -= BindPaneKeys;
         Application.DefaultKeyBindingsChanged -= BindArrows;
+        Application.DefaultKeyBindingsChanged -= BindSuspend;
         _arrowFallback.Dispose();
+        _suspendTarget.Dispose();
         _titleTakeOver.Dispose();
     }
 
@@ -341,6 +350,42 @@ public sealed class AppShell : IDisposable
             foreach (var (_, command, direction) in Arrows)
                 AddCommand(command, () => move(direction));
         }
+    }
+
+    private void BindSuspend(object? sender = null, EventArgs? e = null)
+    {
+        foreach (var key in Application.GetDefaultKeys(Command.Suspend))
+        {
+            App.Keyboard.KeyBindings.Remove(key);
+            App.Keyboard.KeyBindings.Add(key, new Terminal.Gui.Input.KeyBinding([Command.Suspend], _suspendTarget));
+        }
+    }
+
+    private void Suspend()
+    {
+        if (!Suspension.CanSuspend)
+        {
+            ShowMessage(ShellSuspend.NoJobControl);
+            return;
+        }
+        var colour = Cursor.Asked;
+        Title.Restore();
+        Cursor.Restore();
+        Suspension.Run(Cursor.Write);
+        Title.Save();
+        Title.Show();
+        if (colour is { } resumed)
+            Cursor.Colour(resumed);
+        App.ClearScreenNextIteration = true;
+    }
+
+    private sealed class SuspendTarget : View
+    {
+        public SuspendTarget(Action suspend) => AddCommand(Command.Suspend, () =>
+        {
+            suspend();
+            return true;
+        });
     }
 
     private void BindPaneKeys(object? sender = null, EventArgs? e = null)
